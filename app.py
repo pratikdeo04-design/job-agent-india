@@ -1,4 +1,4 @@
-import streamlit as st, sqlite3, json, re, os, hashlib, requests
+import streamlit as st, sqlite3, json, re, os, hashlib, requests, csv
 from datetime import datetime, date
 from pathlib import Path
 from io import BytesIO
@@ -13,6 +13,8 @@ TRACKS={
  'IT & Software':['software developer','java developer','python developer','c++ developer','software engineer','technical support','it analyst','qa engineer','tester','application support','web developer','database trainee'],
  'Corporate & Operations':['operations associate','process associate','business analyst','administrative','documentation executive','project coordinator','business operations','hr operations','research analyst'],
  'Finance & Commerce':['accounts assistant','finance associate','accounting executive','tax associate','audit assistant','financial analyst','banking operations','accounts payable','accounts receivable']}
+TRACK_KEYWORDS={k:v for k,v in TRACKS.items()}
+
 
 def db():
  c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
@@ -49,6 +51,22 @@ def fetch_lever(board):
  r=requests.get(f'https://api.lever.co/v0/postings/{board}?mode=json',timeout=20); r.raise_for_status(); out=[]
  for x in r.json(): out.append({'title':x.get('text'),'company':board,'location':(x.get('categories') or {}).get('location',''),'url':x.get('hostedUrl'),'description':x.get('descriptionPlain',''),'source':'Lever','posted':x.get('createdAt','')})
  return out
+def fetch_free_feeds():
+ out=[]; errors=[]
+ # Arbeitnow public feed
+ try:
+  r=requests.get('https://www.arbeitnow.com/api/job-board-api',timeout=25,headers={'User-Agent':'JobAgentIndia/2.0'}); r.raise_for_status()
+  for x in r.json().get('data',[]):
+   out.append({'title':x.get('title'),'company':x.get('company_name'),'location':x.get('location',''),'url':x.get('url'),'description':x.get('description',''),'source':'Arbeitnow','posted':x.get('created_at','')})
+ except Exception as e: errors.append('Arbeitnow: '+str(e))
+ # Remotive public remote jobs feed
+ try:
+  r=requests.get('https://remotive.com/api/remote-jobs',params={'limit':100},timeout=25,headers={'User-Agent':'JobAgentIndia/2.0'}); r.raise_for_status()
+  for x in r.json().get('jobs',[]):
+   out.append({'title':x.get('title'),'company':x.get('company_name'),'location':x.get('candidate_required_location','Remote'),'url':x.get('url'),'description':x.get('description',''),'source':'Remotive','posted':x.get('publication_date','')})
+ except Exception as e: errors.append('Remotive: '+str(e))
+ return out,errors
+
 st.set_page_config(page_title='Job Agent India',page_icon='🧭',layout='wide',initial_sidebar_state='collapsed')
 st.markdown('''<style>
 .block-container { padding-top: 1rem; padding-bottom: 5rem; padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); max-width: 1200px; }
@@ -67,7 +85,7 @@ input, textarea, select { font-size: 16px !important; }
 </style>''', unsafe_allow_html=True)
 st.title('🧭 Job Agent India')
 st.caption('Local-first job discovery, matching, document preparation and application tracking. Initial build: public Greenhouse/Lever boards + manual listings.')
-nav=st.sidebar.radio('Navigation',['Dashboard','Candidate Profile','Job Sources','Discover Jobs','Job Tracker','Application Pack','Settings & Safety'])
+nav=st.sidebar.radio('Navigation',['Dashboard','Candidate Profile','Job Sources','Discover Jobs','Job Tracker','Application Pack','Free Job Feeds','Settings & Safety'])
 st.caption('Mobile-friendly layout • Use the menu ☰ to navigate on your phone')
 
 if nav=='Candidate Profile':
@@ -158,10 +176,31 @@ elif nav=='Application Pack':
   st.write('Potential overlapping keywords:',', '.join(sorted(common)[:80]) or 'No overlap found')
   st.warning('This simple local generator uses verified profile text and keywords; review all content before sending. It does not make AI model calls.')
   resume=st.text_area('Resume/profile content to use',textprof,height=180)
-  if st.button('Generate draft application pack'):
-   draft=f"APPLICATION DRAFT\n\nRole: {sel['title']}\nCompany: {sel['company']}\n\nDear Hiring Team,\n\nI am writing to express my interest in the {sel['title']} position at {sel['company']}. My background and relevant skills are summarized below:\n\n{resume[:2500]}\n\nI would welcome the opportunity to discuss how I could contribute to your team. Please find my resume attached for your consideration.\n\nRegards,\n{p['name']}\n{p['email']}\n{p['phone']}\n\n--- JOB DESCRIPTION REFERENCE ---\n{desc[:2500]}"
-   st.text_area('Draft (edit before use)',draft,height=500)
-   st.download_button('Download draft TXT',draft,f"application_{sel['company']}_{sel['title']}.txt".replace('/','_'),'text/plain')
+  if st.button('Generate application pack'):
+   jobwords=set(re.findall(r'[a-zA-Z][a-zA-Z0-9+#.]{3,}',desc.lower())); profwords=set(re.findall(r'[a-zA-Z][a-zA-Z0-9+#.]{3,}',resume.lower())); missing=sorted(jobwords-profwords)
+   relevant=sorted(jobwords & profwords)
+   cover=f"Dear Hiring Team,\n\nI am interested in the {sel['title']} opportunity at {sel['company']}. My background includes the experience, education and skills described in my profile, and I am keen to apply them in this role.\n\n{resume[:1800]}\n\nI would welcome the opportunity to discuss my application. Thank you for your consideration.\n\nRegards,\n{p['name']}"
+   email=f"Subject: Application for {sel['title']} – {sel['company']}\n\nDear Hiring Team,\n\nI am writing to apply for the {sel['title']} position at {sel['company']}. I have attached my resume for your consideration and would appreciate the opportunity to discuss the role.\n\nRegards,\n{p['name']}\n{p['email']}\n{p['phone']}"
+   pack=f"APPLICATION PACK\nRole: {sel['title']}\nCompany: {sel['company']}\nListing: {sel['url']}\n\nCOVER LETTER\n{cover}\n\nEMAIL DRAFT\n{email}\n\nMATCHED KEYWORDS (check they accurately describe you):\n{', '.join(relevant)}\n\nOTHER JOB DESCRIPTION TERMS (do not add unless true):\n{', '.join(missing[:100])}\n"
+   st.text_area('Editable application pack',pack,height=600)
+   st.download_button('Download application pack TXT',pack,f"application_{sel['company']}_{sel['title']}.txt".replace('/','_'),'text/plain')
+   st.caption('Drafts are templates, not AI-generated claims. Verify every statement and tailor before sending.')
+
+elif nav=='Free Job Feeds':
+ st.subheader('Free public job feeds')
+ st.caption('Fetches publicly accessible listings from free feeds. Results can be broad and may include roles outside India; review each listing and eligibility.')
+ if st.button('Fetch jobs from free feeds',type='primary'):
+  feed,errs=fetch_free_feeds(); p=get_profile(); tracks=[x for x in p['tracks'].split(',') if x]; prefs=(p['preferences'] or '').lower()
+  # Filter broadly by selected track and profile terms, but include all fetched listings for review.
+  progress=st.progress(0); n=0
+  for i,j in enumerate(feed):
+   if j.get('url'): add_job(j); n+=1
+   progress.progress((i+1)/max(1,len(feed)))
+  st.success(f'Processed {n} listings. Duplicate links are ignored.')
+  if errs: st.warning('Some feeds could not be reached: '+ ' | '.join(errs))
+ with db() as c: recent=c.execute('SELECT title,company,location,source,score,status,url FROM jobs ORDER BY created DESC LIMIT 100').fetchall()
+ if recent: st.dataframe([dict(r) for r in recent],use_container_width=True,hide_index=True)
+ st.markdown('**Sources:** Arbeitnow and Remotive public feeds. Availability, freshness, and feed policies may change. No scraping of login-protected job boards is performed.')
 
 elif nav=='Dashboard':
  p=get_profile()
@@ -176,8 +215,8 @@ elif nav=='Dashboard':
 
 else:
  st.subheader('Settings & safety')
- st.markdown('**Current MVP safety design:** no automatic emails are sent and no application form is submitted. This version collects jobs from configured public ATS boards, supports manual entries, matching, tracking and draft generation.')
- st.markdown('**Future modules:** local LLM integration (Ollama), recruiter contact research, OAuth email, permitted browser form automation, scheduling and submission confirmation.')
+ st.markdown('**Version 2 safety design:** public feed collection (Arbeitnow/Remotive), configured ATS boards, manual listings, matching, tracking and application-pack drafts. No automatic emails are sent and no application form is submitted.')
+ st.markdown('**Planned modules:** resume document tailoring, follow-up reminders, recruiter research, optional AI provider integration and permitted browser form automation with user review.')
  st.markdown('**Free service limits:** public ATS endpoints may change or impose limits. Job boards may restrict automated access. This app does not bypass CAPTCHA, logins, MFA or access restrictions.')
  if st.button('Recalculate match scores for all jobs'):
   p=get_profile(); tracks=[x for x in p['tracks'].split(',') if x]
